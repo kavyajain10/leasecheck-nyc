@@ -1,8 +1,6 @@
 -- APAN 5310 Project Checkpoint 5: Customer interaction plan (PostgreSQL)
 -- Team 6, LeaseCheck NYC: Kavya Jain, Bhavya Kumar, Ryan Estabrook, Robin Wang
--- Run after leasecheck_schema.sql (Checkpoint 3) and the ETL notebook (Checkpoint 4).
--- Safe to run again: views are replaced, roles and indexes are only created if missing.
---
+
 -- Contents
 --   1. reporting schema: 10 analytical views + 1 data-freshness view
 --   2. Roles: etl_loader, analyst, executive (Metabase), app_reader

@@ -1,88 +1,100 @@
-# LeaseCheck NYC: final project code (Team 6)
+# LeaseCheck NYC
 
-Everything you need to build the database and the executive dashboard from scratch.
+PostgreSQL database and Metabase dashboard that track NYC HPD housing violations so renters and analysts can check building conditions. APAN 5310 term project (Team 6).
 
-```
-final/
-├── pipeline/
-│   ├── leasecheck_pipeline.ipynb   ← run this: builds the database, loads HPD data, builds the views
-│   ├── reporting_views.sql         ← Checkpoint 5 views, roles, indexes (the notebook runs it for you)
-│   ├── leasecheck_schema.sql       ← Checkpoint 3 schema (the notebook has the same SQL inside)
-│   ├── leasecheck_tests.sql        ← 10 constraint tests (Checkpoint 3)
-│   └── analyst_examples.sql        ← 7 example analyst queries (Checkpoint 5)
-└── dashboard/
-    ├── docker-compose.yml          ← starts Metabase
-    ├── build_dashboard.py          ← builds the whole Metabase dashboard for you
-    └── dashboard_screenshot.png    ← what it looks like on the full data
-```
+## Overview
 
-## What you need installed
-
-1. **PostgreSQL 16** (you already have it from the earlier checkpoints) and its password.
-2. **Python with Jupyter**, plus: `pip install pandas requests psycopg2-binary`
-3. **Docker Desktop** (free): https://www.docker.com/products/docker-desktop/ . Install it and open it once so it is running.
-
-## Step 1: build the database (about 5 minutes for a test, 40 for everything)
-
-1. Open `pipeline/leasecheck_pipeline.ipynb` in Jupyter (VS Code works too).
-2. In section 1, put your Postgres password in `DB_PASSWORD` (replace the `""`).
-3. Pick how much to load: `LOAD = "test"` (last month only, a few minutes) or `LOAD = "full"` (all 2.8M violations since 2024, about 40 minutes). Do "test" first to check it works.
-4. Click **Run All**.
-
-The last cell prints row counts and the headline numbers. If you ran "test" and want everything later, drop the database in pgAdmin (`DROP DATABASE leasecheck;`), set `LOAD = "full"` and Run All again.
-
-Running the notebook again later is safe: it only pulls what HPD changed since the last run, then rebuilds the report card. That is the daily refresh.
-
-## Step 2: start Metabase (2 minutes)
-
-Open a terminal in the `dashboard` folder and run:
+LeaseCheck pulls HPD housing violation data from NYC Open Data into a normalized (3NF) PostgreSQL database, exposes it to analysts through read-only SQL views, and to executives through a Metabase dashboard.
 
 ```
+NYC Open Data (HPD violations) → Python ETL (Jupyter) → PostgreSQL → reporting views → Metabase dashboard
+```
+
+## Repository structure
+
+```
+pipeline/
+├── leasecheck_pipeline.ipynb   ETL: creates the database, loads HPD data, builds the reporting views
+├── leasecheck_schema.sql       Table definitions, keys, constraints and triggers
+├── reporting_views.sql         Reporting views, read-only roles and indexes
+├── leasecheck_tests.sql        10 constraint tests
+└── analyst_examples.sql        7 example analyst queries
+dashboard/
+├── docker-compose.yml          Runs Metabase in Docker
+├── build_dashboard.py          Builds the dashboard through the Metabase API
+└── dashboard_screenshot.png    Dashboard on the full 2024–2026 dataset
+```
+
+## Features
+
+- **Data model:** 11-table 3NF schema (building, unit, notice, violation, status, order type, neighborhood and lookups) with CHECK constraints and triggers that reject invalid rows.
+- **ETL:** downloads violations month by month, cleans placeholders, handles buildings with multiple BINs, upserts rows and logs each run. Re-running pulls only records changed since the last successful run.
+- **Analyst access:** read-only `analyst` role querying the reporting views directly; example queries in `analyst_examples.sql`.
+- **Executive reporting:** Metabase dashboard connected as the read-only `metabase_user`, with 12 cards and 7 filters.
+- **Performance:** indexes on the dashboard query paths and a materialized renter report card.
+
+## Requirements
+
+- PostgreSQL 16
+- Python 3 with Jupyter: `pip install pandas requests psycopg2-binary jupyter`
+- Docker Desktop (for Metabase)
+
+## Setup
+
+### 1. Build and load the database
+
+1. Make sure PostgreSQL is running (`pg_isready`).
+2. Open `pipeline/leasecheck_pipeline.ipynb` and set `DB_USER` / `DB_PASSWORD` in the first cell.
+3. Choose the load size:
+   - `LOAD = "test"` loads the last month (a few minutes).
+   - `LOAD = "full"` loads all violations since 2024-01-01 (~2.8M rows, 40–70 minutes).
+4. Run all cells. The final cell prints row counts and headline numbers.
+
+To switch from a test load to a full load, drop the `leasecheck` database first, then run again.
+
+### 2. Start Metabase
+
+```bash
+cd dashboard
 docker compose up -d
 ```
 
-The first time, it downloads Metabase (about 500 MB). Wait about a minute until http://localhost:3000 opens in your browser. **Don't click through the Metabase welcome screens**: the next step does that for you.
+Wait until http://localhost:3000 loads. Do not complete the Metabase welcome screens manually.
 
-## Step 3: build the dashboard (1 minute)
+### 3. Build the dashboard
 
-In the same terminal:
-
-```
+```bash
 python build_dashboard.py
 ```
 
-It creates the Metabase admin login, connects Metabase to the database as the read-only `metabase_user` (the executive role from Checkpoint 5), and builds the dashboard with 12 cards and 7 filters. At the end it prints the link, for example http://localhost:3000/dashboard/2 .
+The script creates the admin account, connects Metabase to PostgreSQL as `metabase_user`, builds the dashboard and prints its URL. Default login: `admin@leasecheck.nyc` / `LeaseCheck2026!` (configurable at the top of the script). Re-running replaces the dashboard.
 
-Log in with **admin@leasecheck.nyc / LeaseCheck2026!** (change them at the top of the script if you want).
+Stop Metabase with `docker compose down`.
 
-You can run the script again at any time; it replaces the old dashboard with a fresh one.
+## Dashboard contents
 
-## What's on the dashboard (matches the Checkpoint 5 plan)
+- **KPIs:** open Class C, overdue Class C, buildings with open Class C, median days to close Class C.
+- **Trends:** new violations per month by class; heat and hot water violations per month.
+- **Rankings:** neighborhoods by open Class C per 1,000 units; days to close Class C by borough; open rent-impairing violations by council district; worst buildings per unit.
+- **Renter report card:** filter by address (e.g. `GRAND CONCOURSE`).
+- **Data freshness:** timestamp of the last ETL run.
+- **Filters:** Borough, Neighborhood, Inspection date range, Class, and an option to exclude HPD order 1507 (annual bedbug report filings).
 
-- **4 headline numbers:** open Class C, overdue Class C, buildings with open Class C, median days to close Class C.
-- **Trends:** new violations per month by class; heat and hot water violations per month (winter heat season).
-- **Rankings:** neighborhoods by open Class C per 1,000 apartments; days to close Class C by borough; open rent-impairing violations by council district; worst buildings per apartment.
-- **Renter report card:** type part of an address in the Address filter (e.g. `GRAND CONCOURSE`) to see what LeaseCheck would show a renter.
-- **Data freshness:** when the ETL last ran (R11).
-- **Filters:** Borough, Neighborhood, Inspected from / to, Class, and "Exclude bedbug-report orders" (on by default: HPD order 1507, the yearly "file annual bedbug report" paperwork that causes the spring Class A spikes).
+## Testing
 
-To edit a card by hand: click the pencil icon on the dashboard, or open any card and click "Open editor" to see its SQL.
+Run `pipeline/leasecheck_tests.sql` against the loaded database. Each test attempts an invalid insert and confirms the constraint or trigger blocks it.
 
-**Weekly email (from the plan):** Metabase can email the dashboard every Monday (clock icon on the dashboard), but it needs an email server set up under Admin > Settings > Email. For the class demo, describe it rather than set it up.
-
-## If something goes wrong
+## Troubleshooting
 
 | Problem | Fix |
 |---|---|
-| Notebook: `password authentication failed` | Wrong `DB_PASSWORD` in section 1. |
-| Notebook: download error from NYC Open Data | It retries 5 times by itself. If it still fails, run the notebook again: finished pages are kept. |
-| `docker: command not found` or `Cannot connect to the Docker daemon` | Open Docker Desktop and wait until it says it is running. |
-| `build_dashboard.py`: `Metabase said 400 ... connection refused` / `Connection to host.docker.internal refused` | Metabase can't reach your Postgres. In pgAdmin run `SHOW listen_addresses;`. If it says `localhost`, open `postgresql.conf`, set `listen_addresses = '*'`, add this line to `pg_hba.conf`: `host all all 172.16.0.0/12 scram-sha-256` (Docker's network), and restart PostgreSQL. |
-| `build_dashboard.py`: `Metabase said 401` | The Metabase welcome screens were already clicked through with another login. Put that email and password in `MB_ADMIN_EMAIL` / `MB_ADMIN_PASSWORD` at the top of the script. |
-| No Docker at all | Install Java 21, download `metabase.jar` from metabase.com, run `java -jar metabase.jar`, then `LC_DB_HOST=localhost python build_dashboard.py` (Windows: `set LC_DB_HOST=localhost` first). |
+| `Connection refused` on port 5432 | PostgreSQL is not running. Start it (Postgres.app, or `brew services start postgresql@16`). |
+| `password authentication failed` | Check `DB_USER` / `DB_PASSWORD` in the notebook. |
+| `No successful run yet` | A previous run failed partway. Drop the `leasecheck` database and run again with a fresh kernel. |
+| `Cannot connect to the Docker daemon` | Open Docker Desktop and wait for the engine to start. |
+| Metabase cannot reach PostgreSQL | Set `listen_addresses = '*'` in `postgresql.conf`, add `host all all 172.16.0.0/12 scram-sha-256` to `pg_hba.conf`, and restart PostgreSQL. |
+| `Metabase said 401` | Metabase was already set up with another login. Set `MB_ADMIN_EMAIL` / `MB_ADMIN_PASSWORD` in `build_dashboard.py`. |
 
-Stop Metabase with `docker compose down` (the dashboard is kept for next time).
+## Data source
 
-## Tested
-
-Built from an empty PostgreSQL 16 on December 1, 2026: the notebook loaded every HPD violation inspected since January 1, 2024, built the reporting schema, and `build_dashboard.py` built the dashboard in Metabase v0.56.9 with every card returning data.
+NYC Department of Housing Preservation and Development (HPD) Housing Maintenance Code Violations, via NYC Open Data.
