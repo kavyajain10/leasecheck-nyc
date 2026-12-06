@@ -4,7 +4,8 @@ LeaseCheck NYC: builds the executive dashboard in Metabase automatically.
 What it does (safe to run again; it replaces the old dashboard):
   1. finishes Metabase's first-time setup (creates the admin login below), or logs in
   2. connects Metabase to the leasecheck database as metabase_user (executive role)
-  3. creates the 12 cards (questions) and the dashboard with its filters
+  3. creates 20 cards (questions) and a 6-tab dashboard that tells the story of our
+     proposal in order, with filters
 
 Run it after:  the pipeline notebook has run, and  `docker compose up -d`  has started Metabase.
     python build_dashboard.py
@@ -97,8 +98,8 @@ for c in api("GET", "/card/"):
         api("PUT", f"/card/{c['id']}", json={"archived": True})
 
 # 3. Cards ---------------------------------------------------------------------------
-# Every card is a SQL query on the reporting views. Text in [[ ]] only applies when the
-# matching dashboard filter is set, so every card follows the filters it can use.
+# Every card is a SQL query on the reporting views (the executive login can't see anything
+# else). Text in [[ ]] only applies when that dashboard filter is set.
 F_BORO = "[[AND borough = {{borough}}]]"
 F_NTA = "[[AND nta_name ILIKE '%' || {{neighborhood}} || '%']]"
 F_FROM = "[[AND inspection_date >= {{date_from}}]]"
@@ -106,7 +107,9 @@ F_TO = "[[AND inspection_date <= {{date_to}}]]"
 F_CLASS = "[[AND class = {{class}}]]"
 F_BEDBUG = ("[[AND ({{exclude_bedbug}} = 'No' OR order_number IS NULL "
             f"OR order_number <> '{BEDBUG_ORDER}')]]")
-GEO_DATE = f"{F_BORO}\n  {F_NTA}\n  {F_FROM}\n  {F_TO}"
+F_ADDR = "[[AND address ILIKE '%' || {{address}} || '%']]"
+GEO = f"{F_BORO}\n  {F_NTA}"
+GEO_DATE = f"{GEO}\n  {F_FROM}\n  {F_TO}"
 
 TAGS = {
     "borough": ("Borough", "text"), "neighborhood": ("Neighborhood", "text"),
@@ -115,61 +118,56 @@ TAGS = {
     "address": ("Address", "text"),
 }
 
-CARDS = [
-    # key, title, display, sql, visualization settings
-    ("open_c", "Open Class C violations", "scalar", f"""
-SELECT count(*) AS open_class_c
+RED, ORANGE, BLUE, GREY = "#d64545", "#f47230", "#257de0", "#9aa0a6"
+
+
+def bars(dim, metric, color=BLUE, x="", y="", values=True):
+    return {"graph.dimensions": [dim], "graph.metrics": [metric],
+            "series_settings": {metric: {"color": color}}, "graph.show_values": values,
+            "graph.x_axis.title_text": x, "graph.y_axis.title_text": y}
+
+
+CARDS = {
+    # key: (title, display, sql, visualization settings)
+
+    # ---- Tab 1: the big picture (R3, R11) ----
+    "open_c": ("Open Class C violations", "scalar", f"""
+SELECT count(*) AS "Open Class C"
 FROM reporting.v_violation
 WHERE class = 'C' AND is_open
   {GEO_DATE}""", {}),
-
-    ("overdue_c", "Overdue Class C (past deadline)", "scalar", f"""
-SELECT count(*) AS overdue_class_c
+    "overdue_c": ("Overdue Class C", "scalar", f"""
+SELECT count(*) AS "Overdue Class C"
 FROM reporting.v_violation
 WHERE class = 'C' AND is_overdue
   {GEO_DATE}""", {}),
-
-    ("bldg_c", "Buildings with open Class C", "scalar", f"""
-SELECT count(DISTINCT building_id) AS buildings
+    "bldg_c": ("Buildings with open Class C", "scalar", f"""
+SELECT count(DISTINCT building_id) AS "Buildings"
 FROM reporting.v_violation
 WHERE class = 'C' AND is_open
   {GEO_DATE}""", {}),
-
-    ("median_c", "Median days to close Class C", "scalar", f"""
-SELECT round(percentile_cont(0.5) WITHIN GROUP (ORDER BY days_to_fix)) AS median_days
+    "median_c": ("Median days to close Class C", "scalar", f"""
+SELECT round(percentile_cont(0.5) WITHIN GROUP (ORDER BY days_to_fix)) AS "Median days"
 FROM reporting.v_violation
 WHERE class = 'C' AND days_to_fix IS NOT NULL
   {GEO_DATE}""", {"scalar.suffix": " days"}),
-
-    ("trend", "New violations per month, by class", "line", f"""
-SELECT date_trunc('month', inspection_date)::date AS month, class, count(*) AS violations
+    "open_by_class": ("Open violations by class", "row", f"""
+SELECT CASE class WHEN 'A' THEN 'A: non-hazardous' WHEN 'B' THEN 'B: hazardous'
+                  WHEN 'C' THEN 'C: immediately hazardous' ELSE 'I: information order' END AS "Class",
+       count(*) AS "Open violations"
 FROM reporting.v_violation
-WHERE class IN ('A', 'B', 'C')
-  AND inspection_date < date_trunc('month', CURRENT_DATE)   -- skip the unfinished month
+WHERE is_open
   {GEO_DATE}
-  {F_CLASS}
-  {F_BEDBUG}
-GROUP BY 1, 2
-ORDER BY 1""", {"graph.dimensions": ["month", "class"], "graph.metrics": ["violations"],
-                "graph.x_axis.title_text": "", "graph.y_axis.title_text": "Violations",
-                "series_settings": {"A": {"color": "#257de0"}, "B": {"color": "#f47230"},
-                                    "C": {"color": "#d64545"}}}),
+GROUP BY class
+ORDER BY class""", bars("Class", "Open violations", RED)),
+    "fresh": ("Data last refreshed (UTC)", "scalar", """
+SELECT to_char(max(last_refreshed) AT TIME ZONE 'UTC', 'Mon DD HH24:MI') AS "Last refreshed"
+FROM reporting.v_data_freshness""", {}),
 
-    ("heat", "Heat and hot water violations per month", "bar", f"""
-SELECT date_trunc('month', inspection_date)::date AS month,
-       count(*) AS heat_violations
-FROM reporting.v_violation
-WHERE is_heat
-  AND inspection_date < date_trunc('month', CURRENT_DATE)
-  {GEO_DATE}
-GROUP BY 1
-ORDER BY 1""", {"graph.dimensions": ["month"], "graph.metrics": ["heat_violations"],
-                "graph.x_axis.title_text": "", "graph.y_axis.title_text": "Violations",
-                "series_settings": {"heat_violations": {"color": "#f47230"}}}),
-
-    ("nta_rank", "Open Class C per 1,000 apts", "row", f"""
-SELECT o.nta_name AS neighborhood,
-       round(1000.0 * o.open_c / r.legal_units, 1) AS open_c_per_1000_apts
+    # ---- Tab 2: where are the hazards? (R5, R6; P5, P7, P10) ----
+    "nta_rank": ("Top 10 neighborhoods: open Class C per 1,000 apartments (P5)", "row", f"""
+SELECT o.nta_name AS "Neighborhood",
+       round(1000.0 * o.open_c / r.legal_units, 1) AS "Open Class C per 1,000 apartments"
 FROM (SELECT nta_name, count(*) AS open_c
       FROM reporting.v_violation
       WHERE class = 'C' AND is_open
@@ -178,62 +176,155 @@ FROM (SELECT nta_name, count(*) AS open_c
 JOIN reporting.v_neighborhood_rank r ON r.nta_name = o.nta_name
 WHERE r.legal_units >= 2000          -- skip tiny neighborhoods
 ORDER BY 2 DESC
-LIMIT 10""", {"graph.dimensions": ["neighborhood"], "graph.metrics": ["open_c_per_1000_apts"],
-              "series_settings": {"open_c_per_1000_apts": {"color": "#d64545"}},
-              "graph.show_values": True, "graph.x_axis.title_text": "",
-              "graph.y_axis.title_text": ""}),
+LIMIT 10""", bars("Neighborhood", "Open Class C per 1,000 apartments", RED)),
+    "boro_rate": ("Open Class C per 1,000 apartments, by borough", "row", f"""
+SELECT borough AS "Borough",
+       round(1000.0 * sum(open_c) / sum(legal_units), 1) AS "Open Class C per 1,000 apartments"
+FROM reporting.mv_building_report_card
+WHERE legal_units > 0
+  {GEO}
+GROUP BY borough
+ORDER BY 2 DESC""", bars("Borough", "Open Class C per 1,000 apartments", RED)),
+    "worsening": ("Getting worse: new Class B and C violations vs prior quarter (P7)",
+                  "table", """
+SELECT t.nta_name               AS "Neighborhood",
+       r.borough                AS "Borough",
+       t.new_b_c                AS "New B + C",
+       t.change_vs_prior_quarter AS "Change",
+       t.pct_change             AS "% change"
+FROM reporting.v_neighborhood_trend t
+JOIN reporting.v_neighborhood_rank r ON r.nta_name = t.nta_name
+WHERE t.quarter = (date_trunc('quarter', CURRENT_DATE) - interval '3 months')::date
+  AND t.new_b_c >= 100               -- skip neighborhoods with very few violations
+  [[AND r.borough = {{borough}}]]
+ORDER BY t.change_vs_prior_quarter DESC
+LIMIT 10""", {}),
+    "rent_imp": ("Open rent-impairing violations by council district (P10)", "bar", """
+SELECT 'District ' || council_district AS "Council district",
+       open_rent_impairing AS "Open rent-impairing violations"
+FROM reporting.v_rent_impairing_by_district
+ORDER BY open_rent_impairing DESC
+LIMIT 15""", bars("Council district", "Open rent-impairing violations", ORANGE, values=False)),
 
-    ("boro_median", "Days to close Class C", "row", f"""
-SELECT borough,
-       round(percentile_cont(0.5) WITHIN GROUP (ORDER BY days_to_fix)) AS median_days
+    # ---- Tab 3: how fast are repairs? (R3, R4, R6; P1, P2) ----
+    "median_by_class": ("Median days HPD takes to close a violation, by class", "bar", f"""
+SELECT class || ' (legal deadline: ' ||
+       CASE class WHEN 'A' THEN '90 days' WHEN 'B' THEN '30 days' ELSE '24 hours' END || ')' AS "Class",
+       round(percentile_cont(0.5) WITHIN GROUP (ORDER BY days_to_fix)) AS "Median days to close"
+FROM reporting.v_violation
+WHERE class IN ('A', 'B', 'C') AND days_to_fix IS NOT NULL
+  {GEO_DATE}
+GROUP BY class
+ORDER BY class""", bars("Class", "Median days to close", BLUE)),
+    "median_by_boro": ("Median days to close Class C, by borough (P2)", "row", f"""
+SELECT borough AS "Borough",
+       round(percentile_cont(0.5) WITHIN GROUP (ORDER BY days_to_fix)) AS "Median days to close Class C"
 FROM reporting.v_violation
 WHERE class = 'C' AND days_to_fix IS NOT NULL
   {GEO_DATE}
 GROUP BY borough
-ORDER BY 2 DESC""", {"graph.dimensions": ["borough"], "graph.metrics": ["median_days"],
-                     "series_settings": {"median_days": {"color": "#257de0"}},
-                     "graph.show_values": True, "graph.x_axis.title_text": "",
-                     "graph.y_axis.title_text": ""}),
+ORDER BY 2 DESC""", bars("Borough", "Median days to close Class C", BLUE)),
+    "overdue_bldgs": ("Buildings with the most overdue Class C violations (P1)", "table", f"""
+SELECT address AS "Address", borough AS "Borough", nta_name AS "Neighborhood",
+       overdue_class_c AS "Overdue Class C",
+       oldest_correct_by AS "Oldest deadline",
+       max_days_overdue AS "Days overdue (oldest)"
+FROM reporting.v_overdue_class_c
+WHERE 1 = 1
+  {GEO}
+ORDER BY overdue_class_c DESC
+LIMIT 15""", {}),
 
-    ("worst", "Worst buildings: open violations per apartment", "table", f"""
-SELECT address, borough, nta_name AS neighborhood, legal_units AS apartments,
-       open_violations, open_per_unit AS open_per_apartment,
-       borough_percentile
+    # ---- Tab 4: when do problems spike? (R6; P4) ----
+    "trend": ("New violations per month, by class", "line", f"""
+SELECT date_trunc('month', inspection_date)::date AS "Month", class AS "Class",
+       count(*) AS "Violations"
+FROM reporting.v_violation
+WHERE class IN ('A', 'B', 'C')
+  AND inspection_date < date_trunc('month', CURRENT_DATE)   -- skip the unfinished month
+  {GEO_DATE}
+  {F_CLASS}
+  {F_BEDBUG}
+GROUP BY 1, 2
+ORDER BY 1""", {"graph.dimensions": ["Month", "Class"], "graph.metrics": ["Violations"],
+                "graph.x_axis.title_text": "", "graph.y_axis.title_text": "Violations",
+                "series_settings": {"A": {"color": BLUE}, "B": {"color": ORANGE},
+                                    "C": {"color": RED}}}),
+    "heat": ("Heat and hot water violations per month", "bar", f"""
+SELECT date_trunc('month', inspection_date)::date AS "Month",
+       count(*) AS "Heat and hot water violations"
+FROM reporting.v_violation
+WHERE is_heat
+  AND inspection_date < date_trunc('month', CURRENT_DATE)
+  {GEO_DATE}
+GROUP BY 1
+ORDER BY 1""", bars("Month", "Heat and hot water violations", ORANGE, values=False)),
+    "heat_change": ("Heat and hot water: change vs prior month (P4)", "bar", """
+SELECT month AS "Month", heat_change_vs_prior_month AS "Change in heat violations"
+FROM reporting.v_monthly_trend
+WHERE month >= date_trunc('month', CURRENT_DATE) - interval '12 months'
+  AND month <  date_trunc('month', CURRENT_DATE)
+ORDER BY month""", bars("Month", "Change in heat violations", ORANGE)),
+
+    # ---- Tab 5: worst buildings, for tenant organizers (R5; P8, P3) ----
+    "worst": ("Worst buildings: open violations per apartment (P8)", "table", f"""
+SELECT address AS "Address", borough AS "Borough", nta_name AS "Neighborhood",
+       legal_units AS "Apartments", open_violations AS "Open violations",
+       open_per_unit AS "Open per apartment",
+       borough_percentile AS "Borough percentile"
 FROM reporting.v_worst_buildings
 WHERE legal_units >= 20             -- skip very small buildings
-  {F_BORO}
-  {F_NTA}
+  {GEO}
 ORDER BY open_per_unit DESC
 LIMIT 25""", {}),
+    "repeats": ("Most repeat problems: same order cited again in the same apartment (P3)", "row", f"""
+SELECT address || ' (' || borough || ')' AS "Building",
+       repeat_problems AS "Repeat problems"
+FROM reporting.mv_building_report_card
+WHERE repeat_problems > 0
+  {GEO}
+ORDER BY repeat_problems DESC
+LIMIT 10""", bars("Building", "Repeat problems", ORANGE)),
 
-    ("report_card", "Renter report card: look up a building", "table", f"""
-SELECT address, borough, zip, nta_name AS neighborhood, legal_units AS apartments,
-       open_c, open_b, open_a, overdue, open_rent_impairing,
-       avg_days_to_fix_c, repeat_problems, last_inspection
+    # ---- Tab 6: check a building (R4, R8, R9; P9, P6) ----
+    "report_card": ("Renter report card (P9)", "table", f"""
+SELECT address AS "Address", borough AS "Borough", zip AS "ZIP", nta_name AS "Neighborhood",
+       legal_units AS "Apartments",
+       open_c AS "Open C", open_b AS "Open B", open_a AS "Open A",
+       overdue AS "Overdue", open_rent_impairing AS "Rent-impairing",
+       avg_days_to_fix_c AS "Avg days to fix C", repeat_problems AS "Repeat problems",
+       last_inspection AS "Last inspection"
 FROM reporting.mv_building_report_card
 WHERE 1 = 1
-  [[AND address ILIKE '%' || {{{{address}}}} || '%']]
-  {F_BORO}
-  {F_NTA}
+  {F_ADDR}
+  {GEO}
 ORDER BY open_c DESC, overdue DESC
-LIMIT 50""", {}),
-
-    ("rent_imp", "Open rent-impairing, by council district", "bar", """
-SELECT council_district::text AS council_district, open_rent_impairing
-FROM reporting.v_rent_impairing_by_district
-ORDER BY open_rent_impairing DESC
-LIMIT 15""", {"graph.dimensions": ["council_district"], "graph.metrics": ["open_rent_impairing"],
-              "series_settings": {"open_rent_impairing": {"color": "#257de0"}},
-              "graph.x_axis.title_text": "Council district", "graph.y_axis.title_text": ""}),
-
-    ("fresh", "Data last refreshed (UTC)", "scalar", """
-SELECT to_char(max(last_refreshed) AT TIME ZONE 'UTC', 'Mon DD, YYYY HH24:MI') AS last_refreshed
-FROM reporting.v_data_freshness""", {}),
-]
+LIMIT 20""", {}),
+    "comparison": ("Compared with its neighborhood and borough (P6)", "table", f"""
+SELECT rc.address AS "Address",
+       c.open_violations     AS "Open violations",
+       c.nta_avg_open        AS "Neighborhood avg",
+       c.boro_avg_open       AS "Borough avg",
+       -- share of this building's violations that HPD has not closed yet
+       (SELECT round(100.0 * count(*) FILTER (WHERE vv.is_open) / NULLIF(count(*), 0))
+        FROM reporting.v_violation vv
+        WHERE vv.building_id = c.building_id) AS "% still open",
+       c.avg_days_to_fix      AS "Avg days to close (closed only)",
+       c.nta_avg_days_to_fix  AS "Neighborhood avg days to close",
+       c.boro_avg_days_to_fix AS "Borough avg days to close"
+FROM reporting.v_building_comparison c
+JOIN reporting.mv_building_report_card rc ON rc.building_id = c.building_id
+WHERE 1 = 1
+  [[AND rc.address ILIKE '%' || {{{{address}}}} || '%']]
+  [[AND rc.borough = {{{{borough}}}}]]
+  [[AND rc.nta_name ILIKE '%' || {{{{neighborhood}}}} || '%']]
+ORDER BY c.open_violations DESC
+LIMIT 20""", {}),
+}
 
 card_ids, card_tags = {}, {}
-for key, title, display, query, viz in CARDS:
-    query = query.replace("{{{{address}}}}", "{{address}}").strip()
+for key, (title, display, query, viz) in CARDS.items():
+    query = query.replace("{{{{", "{{").replace("}}}}", "}}").strip()
     tags = {}
     for tag, (label, ttype) in TAGS.items():
         if "{{" + tag + "}}" in query:
@@ -249,7 +340,9 @@ for key, title, display, query, viz in CARDS:
     card_ids[key], card_tags[key] = card["id"], tags
 print(f"Created {len(card_ids)} cards")
 
-# 4. Dashboard, filters and layout (24 columns wide) --------------------------------
+# 4. Dashboard: filters, tabs and layout (the grid is 24 columns wide) ----------------
+EXAMPLE_ADDRESS = "2265 OLINVILLE AVENUE"   # shown on the "Check a building" tab at first
+
 PARAMS = [
     {"id": "p_borough", "name": "Borough", "slug": "borough", "type": "string/=",
      "sectionId": "string", "values_query_type": "list", "values_source_type": "static-list",
@@ -268,47 +361,107 @@ PARAMS = [
      "values_source_type": "static-list", "values_source_config": {"values": ["Yes", "No"]},
      "default": ["Yes"], "tag": "exclude_bedbug"},
     {"id": "p_address", "name": "Address", "slug": "address", "type": "string/=",
-     "sectionId": "string", "values_query_type": "none", "tag": "address"},
+     "sectionId": "string", "values_query_type": "none", "default": [EXAMPLE_ADDRESS],
+     "tag": "address"},
 ]
 
 dash = api("POST", "/dashboard", json={
     "name": DASHBOARD_NAME,
-    "description": "HPD housing code violations inspected since January 2024. "
-                   "Built on the reporting views; read-only executive login.",
+    "description": "HPD housing code violations inspected since January 2024, told in the order "
+                   "of our proposal: the big picture, where, how fast, when, worst buildings, "
+                   "and one building's report card. Read-only executive login.",
     "parameters": [{k: v for k, v in p.items() if k != "tag"} for p in PARAMS],
 })
 
-INTRO = ("**How to read this.** Class C = immediately hazardous (no heat, rodents, lead paint), "
-         "legally due in 24 hours. **Open** = not yet closed by HPD. **Overdue** = open past its "
-         "correct-by date. **Days to close** = inspection to the day HPD closed it. "
-         "Filters apply to every card that has that field; the neighborhood and address boxes "
-         "match part of a name (e.g. *Belmont*, *GRAND CONCOURSE*).")
+# Each tab answers one question from the proposal, in order. A tab is a list of
+# (card key or markdown text, col, row, width, height).
+TABS = [
+    ("1. The big picture", [
+        ("""## Can a renter trust this building?
+Anyone renting in New York sees an apartment for twenty minutes and has no idea whether the landlord fixes the heat in January. The city does track this: HPD publishes every housing code violation. **LeaseCheck NYC** turns that data into answers for renters, tenant organizers and our own team.
 
-LAYOUT = [  # key, col, row, width, height
-    ("open_c", 0, 0, 6, 3), ("overdue_c", 6, 0, 6, 3), ("bldg_c", 12, 0, 6, 3),
-    ("median_c", 18, 0, 6, 3),
-    ("trend", 0, 3, 12, 6), ("heat", 12, 3, 12, 6),
-    ("nta_rank", 0, 9, 9, 7), ("boro_median", 9, 9, 6, 7), ("rent_imp", 15, 9, 9, 7),
-    ("worst", 0, 16, 24, 7),
-    ("report_card", 0, 23, 24, 7),
-    ("fresh", 0, 30, 6, 3),
+This dashboard follows our proposal in order. Use the tabs above: **where** the hazards are, **how fast** they get fixed, **when** they spike, the **worst buildings**, and a **report card** for any one building.""",
+         0, 0, 24, 5),
+        ("open_c", 0, 5, 6, 3), ("overdue_c", 6, 5, 6, 3), ("bldg_c", 12, 5, 6, 3),
+        ("median_c", 18, 5, 6, 3),
+        ("open_by_class", 0, 8, 13, 8),
+        ("""### How to read this
+- **Class C** = immediately hazardous (no heat, rodents, lead paint). Legal deadline: **24 hours**.
+- **Class B** = hazardous (30 days). **Class A** = non-hazardous (90 days). **Class I** = paperwork orders.
+- **Open** = HPD hasn't closed it yet. **Overdue** = still open after its correct-by date.
+- **Days to close** = inspection to the day HPD closed it.
+
+**Key finding:** almost every open Class C violation is past its 24-hour deadline, and HPD takes about three months to close a typical one.
+
+*Requirements: R3, R6, R11*""", 13, 8, 11, 8),
+        ("fresh", 0, 16, 9, 3),
+        ("*Filters at the top apply to every card that has that field. Neighborhood and address match part of a name, e.g. Belmont or GRAND CONCOURSE. Data: HPD Housing Maintenance Code Violations (NYC Open Data wvxf-dwi5), inspected since Jan 1, 2024; refreshed daily by our ETL.*",
+         9, 16, 15, 3),
+    ]),
+    ("2. Where are the hazards?", [
+        ("""## Where are the hazards?
+Raw counts favor big neighborhoods, so we rank by **open Class C violations per 1,000 apartments** (legal unit counts from HPD's building registry). The Bronx stands out, and a handful of Bronx and central Brooklyn neighborhoods are far above the rest of the city. The table at the bottom flags neighborhoods getting worse fastest (last full quarter vs the one before).
+
+*Requirements: R5, R6 · Procedures: P5, P7, P10*""", 0, 0, 24, 4),
+        ("nta_rank", 0, 4, 12, 8), ("boro_rate", 12, 4, 12, 8),
+        ("worsening", 0, 12, 13, 7), ("rent_imp", 13, 12, 11, 7),
+    ]),
+    ("3. How fast are repairs?", [
+        ("""## How fast do landlords fix problems?
+The law gives landlords 24 hours for Class C, 30 days for Class B and 90 days for Class A. In practice HPD closes a typical **Class C violation about three months** after inspection, in every borough. That gap is exactly what a renter can't see on a twenty-minute viewing.
+
+*Requirements: R3, R4, R6 · Procedures: P1, P2*""", 0, 0, 24, 4),
+        ("median_by_class", 0, 4, 12, 7), ("median_by_boro", 12, 4, 12, 7),
+        ("overdue_bldgs", 0, 11, 24, 7),
+    ]),
+    ("4. When do problems spike?", [
+        ("""## When do problems spike?
+Heat and hot water violations rise every winter (October to February) and almost disappear in summer, so the heat season is the time to watch. Class A has big spring spikes that are **not** housing problems: they are HPD's yearly batch of "file annual bedbug report" paperwork orders. The *Exclude bedbug-report orders* filter (on by default) removes them so the real trend shows.
+
+*Requirements: R6 · Procedures: P4*""", 0, 0, 24, 4),
+        ("trend", 0, 4, 24, 7),
+        ("heat", 0, 11, 14, 7), ("heat_change", 14, 11, 10, 7),
+    ]),
+    ("5. Worst buildings", [
+        ("""## Which buildings are the worst?
+For tenant organizers: buildings ranked by **open violations per apartment**, so a small building with many problems isn't hidden behind large ones. *Borough percentile* = the share of the borough's buildings (3+ apartments) it is worse than. Repeat problems are the same order cited again in the same apartment: a sign the fix didn't hold. Use the Borough and Neighborhood filters to find the worst buildings near you.
+
+*Requirements: R5 · Procedures: P3, P8*""", 0, 0, 24, 4),
+        ("worst", 0, 4, 24, 8),
+        ("repeats", 0, 12, 24, 7),
+    ]),
+    ("6. Check a building", [
+        ("""## Check a building before you sign
+This is what LeaseCheck shows a renter. **Type an address in the Address filter** (part of it is enough, e.g. *GRAND CONCOURSE*). It starts on one of the worst buildings in the city as an example. The second table compares the building with the average building in its neighborhood and borough. *Days to close* only counts violations HPD has already closed, so a building with a high **% still open** can look faster than it really is.
+
+*Requirements: R4, R8, R9 · Procedures: P6, P9*""", 0, 0, 24, 5),
+        ("report_card", 0, 5, 24, 5),
+        ("comparison", 0, 10, 24, 5),
+    ]),
 ]
 
-dashcards = []
-for i, (key, col, row, w, h) in enumerate(LAYOUT, start=1):
-    mappings = [{"parameter_id": p["id"], "card_id": card_ids[key],
-                 "target": ["variable", ["template-tag", p["tag"]]]}
-                for p in PARAMS if p["tag"] in card_tags[key]]
-    dashcards.append({"id": -i, "card_id": card_ids[key], "col": col, "row": row,
-                      "size_x": w, "size_y": h, "parameter_mappings": mappings,
-                      "visualization_settings": {}})
-dashcards.append({"id": -100, "card_id": None, "col": 6, "row": 30, "size_x": 18, "size_y": 3,
-                  "parameter_mappings": [],
-                  "visualization_settings": {"virtual_card": {"name": None, "display": "text",
-                                             "visualization_settings": {}, "dataset_query": {},
-                                             "archived": False}, "text": INTRO}})
+tabs, dashcards, n = [], [], 0
+for t, (tab_name, items) in enumerate(TABS, start=1):
+    tabs.append({"id": -t, "name": tab_name})
+    for item, col, row, w, h in items:
+        n += 1
+        base = {"id": -n, "dashboard_tab_id": -t, "col": col, "row": row,
+                "size_x": w, "size_y": h}
+        if item in card_ids:
+            mappings = [{"parameter_id": p["id"], "card_id": card_ids[item],
+                         "target": ["variable", ["template-tag", p["tag"]]]}
+                        for p in PARAMS if p["tag"] in card_tags[item]]
+            dashcards.append({**base, "card_id": card_ids[item], "parameter_mappings": mappings,
+                              "visualization_settings": {}})
+        else:  # a text block
+            dashcards.append({**base, "card_id": None, "parameter_mappings": [],
+                              "visualization_settings": {
+                                  "virtual_card": {"name": None, "display": "text",
+                                                   "visualization_settings": {},
+                                                   "dataset_query": {}, "archived": False},
+                                  "text": item}})
 
-api("PUT", f"/dashboard/{dash['id']}", json={"dashcards": dashcards})
+api("PUT", f"/dashboard/{dash['id']}", json={"tabs": tabs, "dashcards": dashcards})
 
 print("\nDone. Open the dashboard here:")
 print(f"  {METABASE_URL}/dashboard/{dash['id']}")

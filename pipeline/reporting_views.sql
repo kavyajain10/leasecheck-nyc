@@ -1,6 +1,8 @@
 -- APAN 5310 Project Checkpoint 5: Customer interaction plan (PostgreSQL)
 -- Team 6, LeaseCheck NYC: Kavya Jain, Bhavya Kumar, Ryan Estabrook, Robin Wang
-
+-- Run after leasecheck_schema.sql (Checkpoint 3) and the ETL notebook (Checkpoint 4).
+-- Safe to run again: views are replaced, roles and indexes are only created if missing.
+--
 -- Contents
 --   1. reporting schema: 10 analytical views + 1 data-freshness view
 --   2. Roles: etl_loader, analyst, executive (Metabase), app_reader
@@ -153,21 +155,25 @@ FROM (
 ) q
 WINDOW w AS (PARTITION BY nta_name ORDER BY quarter);
 
--- P8 (Robin): worst buildings, percentile of open violations per unit within the borough
+-- P8 (Robin): worst buildings, percentile of open violations per unit within the borough.
+-- Fix: LEFT JOIN so buildings with zero open violations are ranked too (they sit at the
+-- bottom), otherwise the percentile is only among buildings that already have problems.
+-- Buildings with fewer than 3 legal units are left out, because one violation in a
+-- 1-2 unit house would put it above large buildings with many problems.
 CREATE OR REPLACE VIEW reporting.v_worst_buildings AS
 SELECT b.building_id,
        b.house_number || ' ' || b.street_name AS address,
        br.name                                AS borough,
        b.nta_name,
        b.legal_units,
-       count(*)                               AS open_violations,
-       round(count(*)::numeric / b.legal_units, 2) AS open_per_unit,
+       count(v.violation_id)                  AS open_violations,
+       round(count(v.violation_id)::numeric / b.legal_units, 2) AS open_per_unit,
        round((100 * PERCENT_RANK() OVER (PARTITION BY b.boro_id
-                    ORDER BY count(*)::numeric / b.legal_units))::numeric, 1) AS borough_percentile
+                    ORDER BY count(v.violation_id)::numeric / b.legal_units))::numeric, 1) AS borough_percentile
 FROM building b
 JOIN borough br ON br.boro_id = b.boro_id
-JOIN violation v ON v.building_id = b.building_id AND v.open_or_closed = 'Open'
-WHERE b.legal_units > 0
+LEFT JOIN violation v ON v.building_id = b.building_id AND v.open_or_closed = 'Open'
+WHERE b.legal_units >= 3
 GROUP BY b.building_id, br.name;
 
 -- P9 (Robin): building report card (R8), what LeaseCheck shows a renter
