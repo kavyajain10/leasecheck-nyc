@@ -1,13 +1,6 @@
--- APAN 5310 Project Checkpoint 5: Customer interaction plan (PostgreSQL)
--- Team 6, LeaseCheck NYC: Kavya Jain, Bhavya Kumar, Ryan Estabrook, Robin Wang
--- Run after leasecheck_schema.sql (Checkpoint 3) and the ETL notebook (Checkpoint 4).
--- Safe to run again: views are replaced, roles and indexes are only created if missing.
---
--- Contents
---   1. reporting schema: 10 analytical views + 1 data-freshness view
---   2. Roles: etl_loader, analyst, executive (Metabase), app_reader
---   3. Extra indexes for the views (Robin)
---   4. Materialized view for the heaviest executive query, refreshed after each ETL run
+-- LeaseCheck NYC: reporting views, roles, indexes and the stored report card
+-- APAN 5310, Team 6
+-- Run after the ETL notebook. Safe to run again.
 
 CREATE SCHEMA IF NOT EXISTS reporting;
 
@@ -42,7 +35,7 @@ FROM violation v
 JOIN building b  ON b.building_id = v.building_id
 JOIN borough  br ON br.boro_id    = b.boro_id;
 
--- P1 (Kavya): overdue Class C violations by building
+-- P1: overdue Class C violations by building
 CREATE OR REPLACE VIEW reporting.v_overdue_class_c AS
 SELECT b.building_id,
        b.house_number || ' ' || b.street_name AS address,
@@ -57,7 +50,7 @@ JOIN borough  br ON br.boro_id    = b.boro_id
 WHERE vv.class = 'C' AND vv.is_overdue
 GROUP BY b.building_id, address, br.name, b.nta_name;
 
--- P2 (Kavya): repair times by class and borough, by month
+-- P2: repair times by class and borough, by month
 CREATE OR REPLACE VIEW reporting.v_repair_time AS
 SELECT date_trunc('month', inspection_date)::date        AS month,
        borough,
@@ -69,7 +62,7 @@ FROM reporting.v_violation
 WHERE days_to_fix IS NOT NULL AND class <> 'I'
 GROUP BY 1, 2, 3;
 
--- P3 (Kavya): repeat violations, the same order cited more than once in the same unit
+-- P3: repeat violations, the same order cited more than once in the same unit
 CREATE OR REPLACE VIEW reporting.v_repeat_unit_violations AS
 SELECT u.building_id,
        u.unit_id,
@@ -84,7 +77,7 @@ WHERE v.order_number IS NOT NULL
 GROUP BY u.building_id, u.unit_id, u.apartment, v.order_number
 HAVING count(*) > 1;
 
--- P4 (Kavya): monthly violations and heat/hot water violations, with month-over-month change
+-- P4: monthly violations and heat/hot water violations, with month-over-month change
 CREATE OR REPLACE VIEW reporting.v_monthly_trend AS
 SELECT month,
        violations,
@@ -100,7 +93,7 @@ FROM (
     GROUP BY 1
 ) m;
 
--- P5 (Ryan): neighborhoods ranked by open Class C violations (count and per 1,000 legal units)
+-- P5: neighborhoods ranked by open Class C violations (count and per 1,000 legal units)
 CREATE OR REPLACE VIEW reporting.v_neighborhood_rank AS
 WITH units AS (
     SELECT nta_name, sum(legal_units) AS legal_units
@@ -122,7 +115,7 @@ JOIN borough br  ON br.boro_id = n.boro_id
 LEFT JOIN open_c o ON o.nta_name = n.nta_name
 LEFT JOIN units  u ON u.nta_name = n.nta_name;
 
--- P6 (Ryan): a building compared with its neighborhood and borough averages (R9)
+-- P6: a building compared with its neighborhood and borough averages (R9)
 CREATE OR REPLACE VIEW reporting.v_building_comparison AS
 WITH per_building AS (
     SELECT b.building_id, b.boro_id, b.nta_name, b.legal_units,
@@ -141,7 +134,7 @@ SELECT building_id, nta_name, boro_id,
        round(avg(avg_days_to_fix) OVER (PARTITION BY boro_id), 1)  AS boro_avg_days_to_fix
 FROM per_building;
 
--- P7 (Ryan): fastest-worsening neighborhoods, new Class B+C violations quarter over quarter
+-- P7: fastest-worsening neighborhoods, new Class B+C violations quarter over quarter
 CREATE OR REPLACE VIEW reporting.v_neighborhood_trend AS
 SELECT nta_name, quarter, new_b_c,
        new_b_c - LAG(new_b_c) OVER w AS change_vs_prior_quarter,
@@ -155,11 +148,8 @@ FROM (
 ) q
 WINDOW w AS (PARTITION BY nta_name ORDER BY quarter);
 
--- P8 (Robin): worst buildings, percentile of open violations per unit within the borough.
--- Fix: LEFT JOIN so buildings with zero open violations are ranked too (they sit at the
--- bottom), otherwise the percentile is only among buildings that already have problems.
--- Buildings with fewer than 3 legal units are left out, because one violation in a
--- 1-2 unit house would put it above large buildings with many problems.
+-- P8: worst buildings, percentile of open violations per unit within the borough.
+-- LEFT JOIN keeps buildings with 0 open violations; skip buildings under 3 units.
 CREATE OR REPLACE VIEW reporting.v_worst_buildings AS
 SELECT b.building_id,
        b.house_number || ' ' || b.street_name AS address,
@@ -176,7 +166,7 @@ LEFT JOIN violation v ON v.building_id = b.building_id AND v.open_or_closed = 'O
 WHERE b.legal_units >= 3
 GROUP BY b.building_id, br.name;
 
--- P9 (Robin): building report card (R8), what LeaseCheck shows a renter
+-- P9: building report card (R8), what LeaseCheck shows a renter
 CREATE OR REPLACE VIEW reporting.v_building_report_card AS
 SELECT b.building_id,
        b.house_number || ' ' || b.street_name                  AS address,
@@ -200,7 +190,7 @@ LEFT JOIN (SELECT building_id, count(*) AS repeat_problems
            GROUP BY building_id) rp ON rp.building_id = b.building_id
 GROUP BY b.building_id, br.name;
 
--- P10 (Robin): open rent-impairing violations by council district
+-- P10: open rent-impairing violations by council district
 CREATE OR REPLACE VIEW reporting.v_rent_impairing_by_district AS
 SELECT council_district,
        count(*)                    AS open_rent_impairing,
@@ -215,14 +205,9 @@ SELECT table_name, last_refreshed, rows_inserted, rows_updated, rows_rejected
 FROM table_refresh;
 
 -- ---------------------------------------------------------------
--- 2. Roles. Group roles hold the privileges; each person or tool gets its own
---    LOGIN role that is a member of one group. Time limits are set on the login
---    role, because PostgreSQL doesn't pass a group's settings on to its members:
---
---    CREATE ROLE ryan     LOGIN PASSWORD '...' IN ROLE analyst;    ALTER ROLE ryan     SET statement_timeout = '5min';
---    CREATE ROLE metabase LOGIN PASSWORD '...' IN ROLE executive;  ALTER ROLE metabase SET statement_timeout = '30s';
---    CREATE ROLE website  LOGIN PASSWORD '...' IN ROLE app_reader; ALTER ROLE website  SET statement_timeout = '5s';
---    CREATE ROLE etl      LOGIN PASSWORD '...' IN ROLE etl_loader;
+-- 2. Roles. Each login joins one of these groups; time limits go on the login
+--    (5min analyst, 30s executive, 5s app_reader). The notebook makes analyst1
+--    and metabase_user.
 -- ---------------------------------------------------------------
 
 DO $$
@@ -233,13 +218,12 @@ BEGIN
     IF NOT EXISTS (SELECT FROM pg_roles WHERE rolname = 'app_reader') THEN CREATE ROLE app_reader; END IF;
 END $$;
 
--- ETL (the cron job): reads and writes the data tables, nothing else
+-- ETL: reads and writes the data tables, nothing else
 GRANT USAGE ON SCHEMA public TO etl_loader;
 GRANT SELECT, INSERT, UPDATE ON ALL TABLES IN SCHEMA public TO etl_loader;
 GRANT USAGE ON ALL SEQUENCES IN SCHEMA public TO etl_loader;
 
--- Analysts: read every table and view, and build their own tables in a sandbox schema.
--- They can't change the loaded data.
+-- Analysts: read everything, write only in sandbox
 CREATE SCHEMA IF NOT EXISTS sandbox;
 GRANT USAGE ON SCHEMA public, reporting TO analyst;
 GRANT SELECT ON ALL TABLES IN SCHEMA public, reporting TO analyst;
@@ -272,10 +256,9 @@ CREATE INDEX IF NOT EXISTS idx_building_address ON building (street_name, house_
 CREATE INDEX IF NOT EXISTS idx_violation_novid ON violation (novid);
 
 -- ---------------------------------------------------------------
--- 4. Materialized report card. The website and the executive dashboard read
---    this snapshot instead of re-counting 2.7M violations on every page view.
---    The ETL refreshes it after each daily load (about 10 seconds, without locking
---    readers thanks to CONCURRENTLY and the unique index).
+-- 4. Stored (materialized) report card, so the website and dashboard don't
+--    re-count 2.8M violations on every lookup. Rebuilt every time this file runs,
+--    which the notebook does after each load.
 -- ---------------------------------------------------------------
 
 DROP MATERIALIZED VIEW IF EXISTS reporting.mv_building_report_card;
@@ -284,7 +267,4 @@ SELECT * FROM reporting.v_building_report_card;
 CREATE UNIQUE INDEX ON reporting.mv_building_report_card (building_id);
 CREATE INDEX ON reporting.mv_building_report_card (address);   -- renter address search
 GRANT SELECT ON reporting.mv_building_report_card TO analyst, executive, app_reader;
-
--- Added as the last line of the daily ETL:
--- REFRESH MATERIALIZED VIEW CONCURRENTLY reporting.mv_building_report_card;
 ANALYZE;

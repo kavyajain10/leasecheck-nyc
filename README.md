@@ -21,21 +21,20 @@ pipeline/
 └── analyst_examples.sql        7 example analyst queries
 dashboard/
 ├── docker-compose.yml          Runs Metabase in Docker
-├── build_dashboard.py          Builds the dashboard through the Metabase API
-└── dashboard_screenshot.png    Dashboard on the full 2024–2026 dataset
+└── build_dashboard.py          Builds the dashboard through the Metabase API
 ```
 
 ## Features
 
-- **Data model:** 11-table 3NF schema (building, unit, notice, violation, status, order type, neighborhood and lookups) with CHECK constraints and triggers that reject invalid rows.
-- **ETL:** downloads violations month by month, cleans placeholders, handles buildings with multiple BINs, upserts rows and logs each run. Re-running pulls only records changed since the last successful run.
+- **Data model:** 13-table 3NF schema: 10 data tables (borough, neighborhood, building, building_bin, unit, notice, violation, violation_class, order_type, status) plus 3 ETL log tables (etl_run, table_refresh, etl_reject), with CHECK constraints and triggers that reject invalid rows.
+- **ETL:** downloads violations month by month, cleans placeholders, handles buildings with multiple BINs, upserts rows and logs each run. Re-running pulls only records changed since the last successful run (via `:updated_at`), so it can be scheduled to run daily.
 - **Analyst access:** read-only `analyst` role querying the reporting views directly; example queries in `analyst_examples.sql`.
-- **Executive reporting:** Metabase dashboard connected as the read-only `metabase_user`, with 12 cards and 7 filters.
+- **Executive reporting:** Metabase dashboard connected as the read-only `metabase_user`, with 6 tabs, 20 cards and 7 filters.
 - **Performance:** indexes on the dashboard query paths and a materialized renter report card.
 
 ## Requirements
 
-- PostgreSQL 16
+- PostgreSQL 16 (installed or in Docker)
 - Python 3 with Jupyter: `pip install pandas requests psycopg2-binary jupyter`
 - Docker Desktop (for Metabase)
 
@@ -47,7 +46,7 @@ dashboard/
 2. Open `pipeline/leasecheck_pipeline.ipynb` and set `DB_USER` / `DB_PASSWORD` in the first cell.
 3. Choose the load size:
    - `LOAD = "test"` loads the last month (a few minutes).
-   - `LOAD = "full"` loads all violations since 2024-01-01 (~2.8M rows, 40–70 minutes).
+   - `LOAD = "full"` loads all violations since 2024-01-01 (~2.8M rows, about an hour).
 4. Run all cells. The final cell prints row counts and headline numbers.
 
 To switch from a test load to a full load, drop the `leasecheck` database first, then run again.
@@ -67,18 +66,30 @@ Wait until http://localhost:3000 loads. Do not complete the Metabase welcome scr
 python build_dashboard.py
 ```
 
-The script creates the admin account, connects Metabase to PostgreSQL as `metabase_user`, builds the dashboard and prints its URL. Default login: `admin@leasecheck.nyc` / `LeaseCheck2026!` (configurable at the top of the script). Re-running replaces the dashboard.
+The script creates the admin account, connects Metabase to PostgreSQL as `metabase_user`, builds the dashboard and prints its URL. Open http://localhost:3000 and sign in. Demo logins:
+
+| Login | Password | Access |
+|---|---|---|
+| admin@leasecheck.nyc | LeaseCheck2026! | Everything |
+| analyst@leasecheck.nyc | Analyst2026! | Writes SQL on every table and view (as the `analyst1` PostgreSQL login) |
+| executive@leasecheck.nyc | Executive2026! | Dashboard only |
+
+Re-running replaces the dashboard.
 
 Stop Metabase with `docker compose down`.
 
 ## Dashboard contents
 
-- **KPIs:** open Class C, overdue Class C, buildings with open Class C, median days to close Class C.
-- **Trends:** new violations per month by class; heat and hot water violations per month.
-- **Rankings:** neighborhoods by open Class C per 1,000 units; days to close Class C by borough; open rent-impairing violations by council district; worst buildings per unit.
-- **Renter report card:** filter by address (e.g. `GRAND CONCOURSE`).
-- **Data freshness:** timestamp of the last ETL run.
-- **Filters:** Borough, Neighborhood, Inspection date range, Class, and an option to exclude HPD order 1507 (annual bedbug report filings).
+Six tabs, each answering one question:
+
+1. **The big picture:** open and overdue Class C, buildings affected, median days to close, data freshness.
+2. **Where are the hazards?** Neighborhoods and boroughs by open Class C per 1,000 apartments (P5), fastest-worsening neighborhoods (P7), rent-impairing violations by council district (P10).
+3. **How fast are repairs?** Median days to close by class and borough (P2), buildings with the most overdue Class C (P1).
+4. **When do problems spike?** Violations per month by class, heat and hot water by month (P4).
+5. **Worst buildings:** open violations per apartment with borough percentile (P8), repeat problems (P3).
+6. **Check a building:** renter report card (P9) and comparison with its neighborhood and borough (P6).
+
+**Filters:** Borough, Neighborhood, Inspection date range, Class, and an option to exclude HPD order 1507 (annual bedbug report filings).
 
 ## Testing
 

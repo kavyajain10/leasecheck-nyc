@@ -1,9 +1,7 @@
-# How to run LeaseCheck NYC (only these two folders needed)
-
-Put the `pipeline` and `dashboard` folders anywhere on your laptop, side by side. Nothing else is needed.
+# How to run LeaseCheck NYC
 
 ## 0. Install once
-- PostgreSQL 16 (you have it) and its password
+- PostgreSQL 16 (installed or in Docker) and its password
 - Python + Jupyter, then in a terminal: `pip install pandas requests psycopg2-binary`
 - Docker Desktop (open it once so it's running)
 
@@ -26,7 +24,7 @@ Wait about a minute until http://localhost:3000 opens. Don't click through Metab
 ```
 python build_dashboard.py
 ```
-It prints the dashboard link. It also makes two demo logins (sign out and back in to switch):
+It prints the dashboard link. Open http://localhost:3000 and sign in. It also makes two demo logins (sign out and back in to switch):
 
 | Login | Password | What it can do |
 |---|---|---|

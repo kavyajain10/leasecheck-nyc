@@ -1,11 +1,11 @@
--- APAN 5310 Project Checkpoint 5: example analyst queries (direct querying)
--- Team 6, LeaseCheck NYC. Run as a member of the analyst role, e.g. in pgAdmin, DBeaver or psql,
--- or from Python with pandas.read_sql. Each one was run on our full load (see the docx for timings).
+-- LeaseCheck NYC: example analyst queries
+-- Run as a member of the analyst role, e.g. in pgAdmin, DBeaver or psql,
+-- or from Python with pandas.read_sql.
 
--- Q1. Look up one building by address (what a renter types in). Uses idx_building_address.
+-- Q1. Look up one building by address (what a renter types in)
 SELECT *
 FROM reporting.mv_building_report_card
-WHERE address = '530 EAST 169 STREET';
+WHERE address = '2265 OLINVILLE AVENUE';
 
 -- Q2. Top 10 neighborhoods by open Class C violations per 1,000 legal units
 --     (only neighborhoods with at least 2,000 units, so tiny ones don't top the list)
@@ -55,5 +55,5 @@ WHERE borough = 'Bronx' AND borough_percentile >= 99;
 
 -- From Python (Jupyter):
 --   import pandas as pd, psycopg2
---   conn = psycopg2.connect(host=..., dbname="leasecheck", user="ryan", password=...)
+--   conn = psycopg2.connect(host=..., dbname="leasecheck", user="analyst1", password=...)
 --   df = pd.read_sql("SELECT * FROM reporting.v_monthly_trend", conn)

@@ -1,4 +1,4 @@
--- Checkpoint 3 tests. Run after leasecheck_schema.sql.
+-- Constraint and trigger tests. Run after leasecheck_schema.sql on an empty database.
 -- Each test tries to break a rule and prints PASS if the database stops it.
 -- The last test checks the opposite: a Class C correct-by date before the issue date is
 -- allowed, because that's normal in the real HPD data.

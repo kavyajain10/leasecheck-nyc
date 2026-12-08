@@ -1,19 +1,6 @@
 """
-LeaseCheck NYC: builds the executive dashboard in Metabase automatically.
-
-What it does (safe to run again; it replaces the old dashboard):
-  1. finishes Metabase's first-time setup (creates the admin login below), or logs in
-  2. connects Metabase to the leasecheck database as metabase_user (executive role)
-  3. creates 20 cards (questions) and a 6-tab dashboard that tells the story of our
-     proposal in order, with filters
-  4. makes two demo logins:
-       Analyst   - writes and runs its own SQL (New > SQL query) on every table, as the
-                   analyst1 PostgreSQL login, and starts with saved example questions
-       Executive - sees the dashboard only; can't write queries or see raw tables
-
-Run it after:  the pipeline notebook has run, and  `docker compose up -d`  has started Metabase.
-    python build_dashboard.py
-Needs only the requests package (pip install requests).
+Builds the LeaseCheck NYC Metabase dashboard (6 tabs, 20 cards) and the analyst/executive demo logins.
+Run after the pipeline notebook and `docker compose up -d`:  python build_dashboard.py
 """
 import os
 import sys
@@ -44,8 +31,7 @@ ANALYST_COLLECTION = "Analyst workspace"
 
 DASHBOARD_NAME = "LeaseCheck NYC: Housing conditions overview"
 BOROUGHS = ["Manhattan", "Bronx", "Brooklyn", "Queens", "Staten Island"]
-# HPD order 1507 = "file the annual bedbug report". Every spring HPD issues a batch of these
-# paperwork orders as Class A violations, which hides the real trend (Checkpoint 5).
+# HPD order 1507 = "file the annual bedbug report": a spring batch of Class A paperwork orders
 BEDBUG_ORDER = "1507"
 # -----------------------------------------------------------------------------------
 
@@ -127,8 +113,7 @@ for c in api("GET", "/card/"):
         api("PUT", f"/card/{c['id']}", json={"archived": True})
 
 # 3. Cards ---------------------------------------------------------------------------
-# Every card is a SQL query on the reporting views (the executive login can't see anything
-# else). Text in [[ ]] only applies when that dashboard filter is set.
+# Each card is SQL on the reporting views; [[ ]] parts apply only when that filter is set
 F_BORO = "[[AND borough = {{borough}}]]"
 F_NTA = "[[AND nta_name ILIKE '%' || {{neighborhood}} || '%']]"
 F_FROM = "[[AND inspection_date >= {{date_from}}]]"
@@ -238,7 +223,7 @@ LIMIT 15""", bars("Council district", "Open rent-impairing violations", ORANGE, 
     # ---- Tab 3: how fast are repairs? (R3, R4, R6; P1, P2) ----
     "median_by_class": ("Median days HPD takes to close a violation, by class", "bar", f"""
 SELECT class || ' (legal deadline: ' ||
-       CASE class WHEN 'A' THEN '90 days' WHEN 'B' THEN '30 days' ELSE '24 hours' END || ')' AS "Class",
+       CASE class WHEN 'A' THEN '90 days' WHEN 'B' THEN '30 days' ELSE '24 hrs to ~4 wks' END || ')' AS "Class",
        round(percentile_cont(0.5) WITHIN GROUP (ORDER BY days_to_fix)) AS "Median days to close"
 FROM reporting.v_violation
 WHERE class IN ('A', 'B', 'C') AND days_to_fix IS NOT NULL
@@ -415,16 +400,16 @@ This dashboard follows our proposal in order. Use the tabs above: **where** the 
         ("median_c", 18, 5, 6, 3),
         ("open_by_class", 0, 8, 13, 8),
         ("""### How to read this
-- **Class C** = immediately hazardous (no heat, rodents, lead paint). Legal deadline: **24 hours**.
+- **Class C** = immediately hazardous (no heat, rodents, lead paint). Deadline: **24 hours** for heat/hot water, usually 1–4 weeks otherwise.
 - **Class B** = hazardous (30 days). **Class A** = non-hazardous (90 days). **Class I** = paperwork orders.
 - **Open** = HPD hasn't closed it yet. **Overdue** = still open after its correct-by date.
 - **Days to close** = inspection to the day HPD closed it.
 
-**Key finding:** almost every open Class C violation is past its 24-hour deadline, and HPD takes about three months to close a typical one.
+**Key finding:** almost every open Class C violation is past its correct-by date, and HPD takes about three months to close a typical one.
 
 *Requirements: R3, R6, R11*""", 13, 8, 11, 8),
         ("fresh", 0, 16, 9, 3),
-        ("*Filters at the top apply to every card that has that field. Neighborhood and address match part of a name, e.g. Belmont or GRAND CONCOURSE. Data: HPD Housing Maintenance Code Violations (NYC Open Data wvxf-dwi5), inspected since Jan 1, 2024; refreshed daily by our ETL.*",
+        ("*Filters at the top apply to every card that has that field. Neighborhood and address match part of a name, e.g. Belmont or GRAND CONCOURSE. Data: HPD Housing Maintenance Code Violations (NYC Open Data wvxf-dwi5), inspected since Jan 1, 2024; updated by our ETL on each run.*",
          9, 16, 15, 3),
     ]),
     ("2. Where are the hazards?", [
@@ -437,7 +422,7 @@ Raw counts favor big neighborhoods, so we rank by **open Class C violations per 
     ]),
     ("3. How fast are repairs?", [
         ("""## How fast do landlords fix problems?
-The law gives landlords 24 hours for Class C, 30 days for Class B and 90 days for Class A. In practice HPD closes a typical **Class C violation about three months** after inspection, in every borough. That gap is exactly what a renter can't see on a twenty-minute viewing.
+Landlords get 24 hours for Class C heat and hot water (usually 1–4 weeks for other Class C), 30 days for Class B and 90 days for Class A. In practice HPD closes a typical **Class C violation about three months** after inspection, in every borough. That gap is exactly what a renter can't see on a twenty-minute viewing.
 
 *Requirements: R3, R4, R6 · Procedures: P1, P2*""", 0, 0, 24, 4),
         ("median_by_class", 0, 4, 12, 7), ("median_by_boro", 12, 4, 12, 7),
@@ -513,9 +498,7 @@ for email, password, first, gid in [(ANALYST_EMAIL, ANALYST_PASSWORD, "Analyst",
     if gid not in [m["group_id"] for m in members.get(str(u["id"]), [])]:
         api("POST", "/permissions/membership", json={"group_id": gid, "user_id": u["id"]})
 
-# Data permissions. Every login is in "All Users", which Metabase lets write SQL on every
-# database by default, so take that away and give the SQL editor back to Analysts only,
-# on the analyst connection. Executives can't write any query; they only open the dashboard.
+# Only Analysts can write SQL (on the analyst connection); everyone else just views
 graph = api("GET", "/permissions/graph")
 for gid, dbperms in graph["groups"].items():
     if int(gid) in (ALL_USERS, EXECUTIVES):
@@ -544,7 +527,7 @@ ANALYST_EXAMPLES = {
     "Q1. Look up one building by address": """
 SELECT *
 FROM reporting.mv_building_report_card
-WHERE address = '530 EAST 169 STREET'""",
+WHERE address = '2265 OLINVILLE AVENUE'""",
     "Q2. Top 10 neighborhoods by open Class C per 1,000 units": """
 SELECT nta_name, borough, open_class_c, legal_units, open_c_per_1000_units
 FROM reporting.v_neighborhood_rank
@@ -589,8 +572,7 @@ for title, query in ANALYST_EXAMPLES.items():
                           "native": {"query": query.strip(), "template-tags": {}}},
     })
 
-# Collections: everyone can open the dashboard (read only); only Analysts (and the admin)
-# can open and save in the Analyst workspace.
+# Everyone can view the dashboard; only Analysts can use the Analyst workspace
 cgraph = api("GET", "/collection/graph")
 api("PUT", "/collection/graph", json={"revision": cgraph["revision"], "groups": {
     str(ALL_USERS): {"root": "read", str(COLL_ID): "none"},

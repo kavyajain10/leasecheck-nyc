@@ -1,5 +1,5 @@
--- APAN 5310 Project Checkpoint 3: Database schema (PostgreSQL)
--- Team 6, LeaseCheck NYC: Kavya Jain, Bhavya Kumar, Ryan Estabrook, Robin Wang
+-- LeaseCheck NYC: database schema (PostgreSQL)
+-- APAN 5310, Team 6
 -- Data: HPD Housing Maintenance Code Violations (NYC Open Data, wvxf-dwi5), 2024 onward.
 
 DROP TABLE IF EXISTS violation, notice, unit, building_bin, building,
@@ -7,7 +7,7 @@ DROP TABLE IF EXISTS violation, notice, unit, building_bin, building,
                      status, order_type, violation_class CASCADE;
 
 -- ---------------------------------------------------------------
--- Lookup tables 
+-- Lookup tables
 -- ---------------------------------------------------------------
 
 CREATE TABLE violation_class (
@@ -27,7 +27,7 @@ CREATE TABLE status (
 );
 
 -- ---------------------------------------------------------------
--- Geography 
+-- Geography
 -- ---------------------------------------------------------------
 
 CREATE TABLE borough (
@@ -129,8 +129,8 @@ BEFORE INSERT ON violation
 FOR EACH ROW EXECUTE FUNCTION fill_correct_by();
 
 -- Trigger 2: for Class A and B, a correct-by date can't come before the
--- notice's issue date. Class C is skipped: its 24-hour deadline runs from the
--- inspection, and HPD often mails the notice a day or more later.
+-- notice's issue date. Class C is skipped: its deadline runs from the inspection,
+-- and HPD often mails the notice a day or more later.
 CREATE OR REPLACE FUNCTION check_correct_by() RETURNS TRIGGER AS $$
 DECLARE
     issued DATE;
