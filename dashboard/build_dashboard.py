@@ -6,6 +6,10 @@ What it does (safe to run again; it replaces the old dashboard):
   2. connects Metabase to the leasecheck database as metabase_user (executive role)
   3. creates 20 cards (questions) and a 6-tab dashboard that tells the story of our
      proposal in order, with filters
+  4. makes two demo logins:
+       Analyst   - writes and runs its own SQL (New > SQL query) on every table, as the
+                   analyst1 PostgreSQL login, and starts with saved example questions
+       Executive - sees the dashboard only; can't write queries or see raw tables
 
 Run it after:  the pipeline notebook has run, and  `docker compose up -d`  has started Metabase.
     python build_dashboard.py
@@ -29,6 +33,14 @@ DB_PORT = int(os.environ.get("LC_DB_PORT", "5432"))
 DB_NAME = "leasecheck"
 DB_USER = "metabase_user"                                                     # made by the notebook
 DB_PASSWORD = os.environ.get("METABASE_DB_PASSWORD", "metabase")             # same as in the notebook
+ANALYST_DB_USER = "analyst1"                                                  # made by the notebook
+ANALYST_DB_PASSWORD = os.environ.get("ANALYST_DB_PASSWORD", "analyst")       # same as in the notebook
+
+# The two demo logins (made on every run if missing)
+ANALYST_EMAIL, ANALYST_PASSWORD = "analyst@leasecheck.nyc", "Analyst2026!"
+EXEC_EMAIL, EXEC_PASSWORD = "executive@leasecheck.nyc", "Executive2026!"
+ANALYST_DB_NAME = "LeaseCheck NYC (analyst SQL)"
+ANALYST_COLLECTION = "Analyst workspace"
 
 DASHBOARD_NAME = "LeaseCheck NYC: Housing conditions overview"
 BOROUGHS = ["Manhattan", "Bronx", "Brooklyn", "Queens", "Staten Island"]
@@ -88,6 +100,23 @@ if db is None:
 else:
     api("PUT", f"/database/{db['id']}", json={"details": details})
 DB_ID = db["id"]
+
+
+def connect(name, details):
+    """Add a Metabase connection to the leasecheck database, or update it if it exists."""
+    found = next((d for d in dbs if d["name"] == name), None)
+    if found is None:
+        return api("POST", "/database", json={"engine": "postgres", "name": name,
+                                              "details": details})["id"]
+    api("PUT", f"/database/{found['id']}", json={"details": details})
+    return found["id"]
+
+
+# A second connection for analysts, as the analyst1 login: every table, view and the sandbox
+ANALYST_DB_ID = connect(ANALYST_DB_NAME, {
+    "host": DB_HOST, "port": DB_PORT, "dbname": DB_NAME, "user": ANALYST_DB_USER,
+    "password": ANALYST_DB_PASSWORD, "ssl": False,
+    "schema-filters-type": "inclusion", "schema-filters-patterns": "public,reporting,sandbox"})
 
 # Remove the dashboard and cards from an earlier run, so re-running gives one clean copy
 for d in api("GET", "/dashboard/"):
@@ -463,6 +492,117 @@ for t, (tab_name, items) in enumerate(TABS, start=1):
 
 api("PUT", f"/dashboard/{dash['id']}", json={"tabs": tabs, "dashcards": dashcards})
 
+# 5. Two logins: Analyst (writes SQL) and Executive (dashboard only) -------------------
+def group(name):
+    g = next((g for g in api("GET", "/permissions/group") if g["name"] == name), None)
+    return (g or api("POST", "/permissions/group", json={"name": name}))["id"]
+
+
+ANALYSTS, EXECUTIVES = group("Analysts"), group("Executives")
+ALL_USERS = next(g["id"] for g in api("GET", "/permissions/group") if g["name"] == "All Users")
+
+users = api("GET", "/user")
+users = users.get("data", users) if isinstance(users, dict) else users
+members = api("GET", "/permissions/membership")
+for email, password, first, gid in [(ANALYST_EMAIL, ANALYST_PASSWORD, "Analyst", ANALYSTS),
+                                    (EXEC_EMAIL, EXEC_PASSWORD, "Executive", EXECUTIVES)]:
+    u = next((u for u in users if u["email"] == email), None)
+    if u is None:
+        u = api("POST", "/user", json={"first_name": first, "last_name": "(demo)", "email": email,
+                                       "password": password})
+    if gid not in [m["group_id"] for m in members.get(str(u["id"]), [])]:
+        api("POST", "/permissions/membership", json={"group_id": gid, "user_id": u["id"]})
+
+# Data permissions. Every login is in "All Users", which Metabase lets write SQL on every
+# database by default, so take that away and give the SQL editor back to Analysts only,
+# on the analyst connection. Executives can't write any query; they only open the dashboard.
+graph = api("GET", "/permissions/graph")
+for gid, dbperms in graph["groups"].items():
+    if int(gid) in (ALL_USERS, EXECUTIVES):
+        for perms in dbperms.values():
+            perms["create-queries"] = "no"
+graph["groups"].setdefault(str(ANALYSTS), {})[str(ANALYST_DB_ID)] = {
+    "view-data": "unrestricted", "create-queries": "query-builder-and-native",
+    "download": {"schemas": "full"}}
+for gid in (ALL_USERS, EXECUTIVES):   # make sure they have an entry for every connection
+    for db_id in (DB_ID, ANALYST_DB_ID):
+        graph["groups"].setdefault(str(gid), {}).setdefault(
+            str(db_id), {"view-data": "unrestricted", "create-queries": "no"})
+api("PUT", "/permissions/graph", json={
+    "revision": graph["revision"],
+    "groups": {g: graph["groups"][str(g)] for g in map(str, (ALL_USERS, EXECUTIVES, ANALYSTS))}})
+
+# The analysts' folder of saved SQL questions: the example queries from the pipeline folder
+coll = next((c for c in api("GET", "/collection")
+             if c.get("name") == ANALYST_COLLECTION and not c.get("archived")), None)
+COLL_ID = (coll or api("POST", "/collection", json={
+    "name": ANALYST_COLLECTION,
+    "description": "Saved SQL questions for analysts. Open one, change the SQL, run it, "
+                   "save your own here."}))["id"]
+
+ANALYST_EXAMPLES = {
+    "Q1. Look up one building by address": """
+SELECT *
+FROM reporting.mv_building_report_card
+WHERE address = '530 EAST 169 STREET'""",
+    "Q2. Top 10 neighborhoods by open Class C per 1,000 units": """
+SELECT nta_name, borough, open_class_c, legal_units, open_c_per_1000_units
+FROM reporting.v_neighborhood_rank
+WHERE legal_units >= 2000
+ORDER BY open_c_per_1000_units DESC
+LIMIT 10""",
+    "Q3. Buildings with the oldest overdue Class C": """
+SELECT address, borough, overdue_class_c, max_days_overdue
+FROM reporting.v_overdue_class_c
+ORDER BY max_days_overdue DESC, overdue_class_c DESC
+LIMIT 20""",
+    "Q4. Median days to fix by class and borough, last 12 months": """
+SELECT borough, class,
+       percentile_cont(0.5) WITHIN GROUP (ORDER BY days_to_fix) AS median_days
+FROM reporting.v_violation
+WHERE days_to_fix IS NOT NULL
+  AND class IN ('A', 'B', 'C')
+  AND inspection_date >= CURRENT_DATE - INTERVAL '12 months'
+GROUP BY borough, class
+ORDER BY borough, class""",
+    "Q5. Heat and hot water violations each month": """
+SELECT month, heat_violations, heat_change_vs_prior_month
+FROM reporting.v_monthly_trend
+ORDER BY month""",
+    "Q6. Registrations with the most open Class C (raw tables)": """
+SELECT b.registration_id,
+       count(DISTINCT b.building_id) AS buildings,
+       count(*)                      AS open_class_c
+FROM violation v
+JOIN building b ON b.building_id = v.building_id
+WHERE v.class = 'C' AND v.open_or_closed = 'Open' AND b.registration_id IS NOT NULL
+GROUP BY b.registration_id
+ORDER BY open_class_c DESC
+LIMIT 10""",
+}
+for title, query in ANALYST_EXAMPLES.items():
+    api("POST", "/card", json={
+        "name": title, "collection_id": COLL_ID, "display": "table",
+        "description": "[LeaseCheck] analyst example, built by build_dashboard.py",
+        "visualization_settings": {},
+        "dataset_query": {"type": "native", "database": ANALYST_DB_ID,
+                          "native": {"query": query.strip(), "template-tags": {}}},
+    })
+
+# Collections: everyone can open the dashboard (read only); only Analysts (and the admin)
+# can open and save in the Analyst workspace.
+cgraph = api("GET", "/collection/graph")
+api("PUT", "/collection/graph", json={"revision": cgraph["revision"], "groups": {
+    str(ALL_USERS): {"root": "read", str(COLL_ID): "none"},
+    str(EXECUTIVES): {"root": "read", str(COLL_ID): "none"},
+    str(ANALYSTS): {"root": "read", str(COLL_ID): "write"},
+}})
+print("Made the Analyst and Executive logins")
+
 print("\nDone. Open the dashboard here:")
 print(f"  {METABASE_URL}/dashboard/{dash['id']}")
-print(f"Metabase login: {ADMIN_EMAIL} / {ADMIN_PASSWORD}")
+print("Logins (sign out and back in to switch):")
+print(f"  Admin:     {ADMIN_EMAIL} / {ADMIN_PASSWORD}")
+print(f"  Analyst:   {ANALYST_EMAIL} / {ANALYST_PASSWORD}   (New > SQL query; "
+      f"examples in '{ANALYST_COLLECTION}')")
+print(f"  Executive: {EXEC_EMAIL} / {EXEC_PASSWORD}   (dashboard only)")

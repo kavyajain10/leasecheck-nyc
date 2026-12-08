@@ -1,14 +1,13 @@
 -- APAN 5310 Project Checkpoint 3: Database schema (PostgreSQL)
 -- Team 6, LeaseCheck NYC: Kavya Jain, Bhavya Kumar, Ryan Estabrook, Robin Wang
 -- Data: HPD Housing Maintenance Code Violations (NYC Open Data, wvxf-dwi5), 2024 onward.
--- Tested by loading 50,000 real HPD violations from 2024-2026 (see real_data_test.md).
 
 DROP TABLE IF EXISTS violation, notice, unit, building_bin, building,
                      neighborhood, borough,
                      status, order_type, violation_class CASCADE;
 
 -- ---------------------------------------------------------------
--- Lookup tables (Bhavya)
+-- Lookup tables 
 -- ---------------------------------------------------------------
 
 CREATE TABLE violation_class (
@@ -28,7 +27,7 @@ CREATE TABLE status (
 );
 
 -- ---------------------------------------------------------------
--- Geography (Ryan)
+-- Geography 
 -- ---------------------------------------------------------------
 
 CREATE TABLE borough (
@@ -43,7 +42,7 @@ CREATE TABLE neighborhood (
 );
 
 -- ---------------------------------------------------------------
--- Buildings (Robin)
+-- Buildings
 -- ---------------------------------------------------------------
 
 CREATE TABLE building (
@@ -77,7 +76,7 @@ CREATE TABLE unit (
 );
 
 -- ---------------------------------------------------------------
--- Violations (Kavya)
+-- Violations
 -- ---------------------------------------------------------------
 
 CREATE TABLE notice (
